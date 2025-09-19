@@ -1,0 +1,472 @@
+{
+  "annotations": {
+    "list": [
+      {
+        "builtIn": 1,
+        "datasource": {
+          "type": "grafana",
+          "uid": "-- Grafana --"
+        },
+        "enable": true,
+        "hide": true,
+        "iconColor": "rgba(0, 211, 255, 1)",
+        "name": "Annotations & Alerts",
+        "type": "dashboard"
+      }
+    ]
+  },
+  "description": "Management Dashboard for security test results",
+  "editable": true,
+  "fiscalYearStartMonth": 0,
+  "graphTooltip": 0,
+  "id": 4,
+  "links": [],
+  "panels": [
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "PCC52D03280B7034C"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "custom": {
+            "align": "center",
+            "cellOptions": {
+              "type": "auto",
+              "wrapText": true
+            },
+            "filterable": true,
+            "inspect": false
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 24,
+        "x": 0,
+        "y": 0
+      },
+      "id": 11,
+      "options": {
+        "cellHeight": "md",
+        "footer": {
+          "countRows": false,
+          "enablePagination": false,
+          "fields": "",
+          "reducer": [
+            "sum"
+          ],
+          "show": false
+        },
+        "showHeader": true
+      },
+      "pluginVersion": "11.5.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "PCC52D03280B7034C"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH latest_test_per_repo AS (\n  SELECT \n    repository,\n    MAX(DATE(timestamp)) AS latest_date\n  FROM security_test_results\n  GROUP BY repository\n),\nlatest_daily_stats AS (\n  SELECT \n    DATE(r.timestamp) AS test_date,\n    r.repository,\n    COUNT(*) AS total_tests,\n    SUM(CASE WHEN r.vulnerability_found THEN 1 ELSE 0 END) AS vulnerabilities_found\n  FROM security_test_results r\n  JOIN latest_test_per_repo l\n    ON r.repository = l.repository AND DATE(r.timestamp) = l.latest_date\n  GROUP BY DATE(r.timestamp), r.repository\n),\nfinal AS (\n  SELECT\n    repository,\n    test_date,\n    total_tests,\n    vulnerabilities_found,\n    ROUND(vulnerabilities_found * 100.0 / NULLIF(total_tests, 0), 2) AS vulnerability_rate\n  FROM latest_daily_stats\n)\nSELECT * FROM final\nORDER BY vulnerability_rate DESC;\n",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Overall",
+      "type": "table"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "PCC52D03280B7034C"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "thresholds"
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 11,
+        "w": 11,
+        "x": 0,
+        "y": 6
+      },
+      "id": 10,
+      "options": {
+        "colorMode": "value",
+        "graphMode": "area",
+        "justifyMode": "auto",
+        "orientation": "auto",
+        "percentChangeColorMode": "standard",
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "showPercentChange": false,
+        "textMode": "auto",
+        "wideLayout": true
+      },
+      "pluginVersion": "11.5.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "PCC52D03280B7034C"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "WITH \n-- 1. 일별 기본 데이터 계산 (저장소별)\ndaily_repo_stats AS (\n  SELECT \n    DATE(timestamp) AS test_date,\n    repository,\n    COUNT(*) AS total_tests,\n    SUM(CASE WHEN vulnerability_found THEN 1 ELSE 0 END) AS vulnerabilities_found,\n    SUM(CASE WHEN status = 'fail' THEN 1 ELSE 0 END) AS failed_tests\n  FROM security_test_results\n  WHERE (\n    '${repository:raw}' = 'All' \n    OR repository = ANY(STRING_TO_ARRAY('${repository:csv}', ','))\n  )\n  GROUP BY DATE(timestamp), repository\n),\n\n-- 2. 누적 데이터 계산 (저장소별)\ncumulative_repo_stats AS (\n  SELECT\n    test_date,\n    repository,\n    -- 누적 테스트 수\n    SUM(total_tests) OVER (PARTITION BY repository ORDER BY test_date) AS cumulative_tests,\n    -- 누적 취약점 발견 수\n    SUM(vulnerabilities_found) OVER (PARTITION BY repository ORDER BY test_date) AS cumulative_vulnerabilities,\n    -- 누적 실패 테스트 수\n    SUM(failed_tests) OVER (PARTITION BY repository ORDER BY test_date) AS cumulative_failures,\n    \n    -- ✅ \"그 날의 취약점 비율\" 계산\n    ROUND(\n      vulnerabilities_found * 100.0 / NULLIF(total_tests, 0),\n    2) AS vulnerability_rate_daily\n  FROM daily_repo_stats\n)\n\n-- 3. 최종 결과 (저장소별)\nSELECT\n  test_date,\n  repository,\n  \n  -- ✅ 수정된 vulnerability_rate (하루 기준)\n  vulnerability_rate_daily AS Recent_vulnerability_rate,\n\n  -- ✅ 수정된 7일 이동 평균 (하루 기준 비율 기반)\n  ROUND(\n    AVG(vulnerability_rate_daily) OVER (PARTITION BY repository ORDER BY test_date ROWS BETWEEN 6 PRECEDING AND CURRENT ROW),\n  2) AS moving_avg_7day,\n\n  -- 그대로 유지 (전주 대비 변화)\n  ROUND(\n    vulnerability_rate_daily - LAG(vulnerability_rate_daily, 7) OVER (PARTITION BY repository ORDER BY test_date),\n  2) AS week_over_week_change,\n\n  -- 그대로 유지\n  cumulative_tests,\n  cumulative_vulnerabilities\n\nFROM cumulative_repo_stats\nORDER BY repository, test_date;\n",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Detail",
+      "type": "stat"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "PCC52D03280B7034C"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "barWidthFactor": 0.6,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 80
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 6,
+        "w": 13,
+        "x": 11,
+        "y": 6
+      },
+      "id": 3,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "11.5.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "PCC52D03280B7034C"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT \n    DATE(timestamp) AS test_date, \n    repository,\n    COUNT(*) AS total_tests,\n    SUM(CASE WHEN vulnerability_found = TRUE THEN 1 ELSE 0 END) AS vulnerabilities_detected,\n    ROUND(AVG(CASE WHEN status = 'fail' THEN 1 ELSE 0 END) * 100.0, 2) AS avg_fail_rate\nFROM security_test_results\nWHERE timestamp >= NOW() - INTERVAL '30 days'\nGROUP BY test_date, repository\nORDER BY test_date ASC, repository;\n",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Vulnerability Trends",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {
+        "type": "grafana-postgresql-datasource",
+        "uid": "PCC52D03280B7034C"
+      },
+      "fieldConfig": {
+        "defaults": {
+          "color": {
+            "mode": "palette-classic-by-name"
+          },
+          "custom": {
+            "axisBorderShow": false,
+            "axisCenteredZero": false,
+            "axisColorMode": "text",
+            "axisLabel": "",
+            "axisPlacement": "auto",
+            "barAlignment": 0,
+            "barWidthFactor": 0.6,
+            "drawStyle": "line",
+            "fillOpacity": 0,
+            "gradientMode": "none",
+            "hideFrom": {
+              "legend": false,
+              "tooltip": false,
+              "viz": false
+            },
+            "insertNulls": false,
+            "lineInterpolation": "linear",
+            "lineWidth": 1,
+            "pointSize": 5,
+            "scaleDistribution": {
+              "type": "linear"
+            },
+            "showPoints": "auto",
+            "spanNulls": false,
+            "stacking": {
+              "group": "A",
+              "mode": "none"
+            },
+            "thresholdsStyle": {
+              "mode": "off"
+            }
+          },
+          "mappings": [],
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 10
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 13,
+        "x": 11,
+        "y": 12
+      },
+      "id": 9,
+      "options": {
+        "legend": {
+          "calcs": [],
+          "displayMode": "list",
+          "placement": "bottom",
+          "showLegend": true
+        },
+        "timezone": [
+          "browser"
+        ],
+        "tooltip": {
+          "hideZeros": false,
+          "mode": "single",
+          "sort": "none"
+        }
+      },
+      "pluginVersion": "11.5.2",
+      "targets": [
+        {
+          "datasource": {
+            "type": "grafana-postgresql-datasource",
+            "uid": "PCC52D03280B7034C"
+          },
+          "editorMode": "code",
+          "format": "table",
+          "rawQuery": true,
+          "rawSql": "SELECT \n    DATE(timestamp) AS test_date, \n    COUNT(*) AS test_count\nFROM security_test_results\nWHERE timestamp >= NOW() - INTERVAL '30 days'\nGROUP BY test_date\nORDER BY test_date;\n",
+          "refId": "A",
+          "sql": {
+            "columns": [
+              {
+                "parameters": [],
+                "type": "function"
+              }
+            ],
+            "groupBy": [
+              {
+                "property": {
+                  "type": "string"
+                },
+                "type": "groupBy"
+              }
+            ],
+            "limit": 50
+          }
+        }
+      ],
+      "title": "Test Execution Trend",
+      "type": "timeseries"
+    }
+  ],
+  "preload": false,
+  "schemaVersion": 40,
+  "tags": [],
+  "templating": {
+    "list": [
+      {
+        "allowCustomValue": true,
+        "current": {
+          "text": [
+            "sweng25_group36-workdaysecurity"
+          ],
+          "value": [
+            "sweng25_group36-workdaysecurity"
+          ]
+        },
+        "datasource": {
+          "type": "grafana-postgresql-datasource",
+          "uid": "PCC52D03280B7034C"
+        },
+        "definition": "SELECT DISTINCT repository FROM security_test_results ORDER BY repository;",
+        "description": "",
+        "hide": 1,
+        "includeAll": false,
+        "multi": true,
+        "name": "repository",
+        "options": [],
+        "query": "SELECT DISTINCT repository FROM security_test_results ORDER BY repository;",
+        "refresh": 1,
+        "regex": "",
+        "sort": 1,
+        "type": "query"
+      }
+    ]
+  },
+  "timepicker": {},
+  "timezone": "",
+  "title": "Security Test Manager Dashboard",
+  "uid": "security-test-manager-dashboard",
+  "version": 2,
+  "weekStart": ""
+}

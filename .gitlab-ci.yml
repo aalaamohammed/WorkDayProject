@@ -1,0 +1,96 @@
+# This are additional files that simulate how our project should
+# be ported. They are also technically part of the project CI/CD  a
+include:
+  - local: "SecOps/pipeline/stages/runTests.yml"
+  - local: "SecOps/pipeline/stages/saveResults.yml"
+
+stages:
+  - start_services
+  - extract_metadata # from saveResults.yml
+  - run_pen_test # from runTests.yml
+  - save_results # from saveResults.yml
+  - check_failure # from saveResults.yml
+  - visualize
+
+# Stage 1 start target service
+start_services:
+  image: docker:latest
+  stage: start_services
+
+  services:
+    - docker:dind
+  tags:
+    - bin-runner
+  script:
+    - echo "Checking if Juice Shop is already running..."
+    - docker ps -a | grep "juice-shop" && docker rm -f juice-shop || echo "No existing container."
+
+    # Create a simpler cleanup script focusing on Docker
+    - |
+      cat > cleanup_port.sh << 'EOF'
+      #!/bin/bash
+      # First try to stop any container using port 3000
+      echo "Removing any containers using port 3000..."
+      docker ps -q --filter publish=3000 | xargs -r docker stop
+      docker ps -q --filter publish=3000 | xargs -r docker rm
+
+      # If port is still in use, try to use a different port
+      if lsof -i :3000 >/dev/null 2>&1 || netstat -tuln 2>/dev/null | grep -q ":3000 "; then
+        echo "Port 3000 is still in use by a system process - will use port 3001 instead"
+        export JUICE_PORT=3001
+      else
+        export JUICE_PORT=3000
+      fi
+      echo "JUICE_PORT=$JUICE_PORT" > port.env
+      EOF
+    #
+    - chmod +x cleanup_port.sh
+    - ./cleanup_port.sh
+    - source port.env || export JUICE_PORT=3001
+
+    # Start Juice Shop with the decided port
+    - echo "Starting Juice Shop on port $JUICE_PORT..."
+    - docker run -d --name juice-shop -p $JUICE_PORT:3000 bkimminich/juice-shop:latest-arm
+
+    - sleep 5
+    - docker ps
+    - echo "Juice Shop running on port $JUICE_PORT"
+
+    # Update any URLs in configurations to match the chosen port
+    - |
+      if [ "$JUICE_PORT" != "3000" ]; then
+        echo "Port was changed to $JUICE_PORT - updating any test URLs..."
+        find . -type f -name "*.zst" -o -name "*.json" | xargs -r sed -i "s/localhost:3000/localhost:$JUICE_PORT/g" || true
+      fi
+
+grafana_visualization:
+  stage: visualize
+  tags:
+    - bin-runner
+  before_script:
+    - echo "Directory status:"
+    - ls -la $CI_PROJECT_DIR/Grafana/provisioning
+    - ls -la $CI_PROJECT_DIR/Grafana/provisioning/datasources
+    - ls -la $CI_PROJECT_DIR/Grafana/provisioning/dashboards
+
+  script:
+    - echo "Stopping any existing Grafana container..."
+    - docker stop grafana || true
+    - docker rm grafana || true
+    - echo "Starting Grafana..."
+    - docker run -d --name=grafana --network=host
+      --user "$(id -u gitlab-runner):$(id -g gitlab-runner)"
+      -v $CI_PROJECT_DIR/Grafana/provisioning/datasources:/etc/grafana/provisioning/datasources
+      -v $CI_PROJECT_DIR/Grafana/provisioning/dashboards:/etc/grafana/provisioning/dashboards
+      -v grafana_data:/var/lib/grafana
+      -e "GF_SERVER_HTTP_PORT=4000"
+      grafana/grafana:latest
+    - sleep 20
+    - echo "Checking Grafana logs. . ."
+    # docker logs grafana
+    - docker exec grafana ls -la /etc/grafana/provisioning/datasources/
+    - docker exec grafana ls -la /etc/grafana/provisioning/dashboards/
+    - docker exec grafana cat /etc/grafana/provisioning/datasources/datasource.yaml || echo "No datasource.yaml found"
+    - docker exec grafana cat /etc/grafana/provisioning/dashboards/dashboard.yaml || echo "No dashboard.yaml found"
+    - echo "Testing Grafana..."
+    - curl -s -u admin:admin http://172.20.10.12:4000/api/search?query= || echo "curl failed with $?"
